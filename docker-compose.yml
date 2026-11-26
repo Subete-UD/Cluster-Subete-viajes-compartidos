@@ -1,0 +1,22 @@
+services:
+  emisor:
+    build: ./emisor-tokens
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ISSUER: ${JWT_ISSUER}
+      JWT_AUDIENCE: ${JWT_AUDIENCE}
+      CLIENTES_JSON: ${CLIENTES_JSON}
+
+  gateway:
+    build: ./gateway          # usa gateway/salida/, que genera "npm run config"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - emisor
+      - flota
+
+  flota:                      # el servicio de un grupo (ajusten la ruta a su repositorio)
+    build: ../flota-api
+    environment:
+      GATEWAY_SECRET: ${GATEWAY_SECRET}
+      PORT: "3000"
