@@ -1,51 +1,43 @@
 #!/usr/bin/env bash
-# Pruebas de humo del gateway: los casos 401, 403, 404 y 200.
-# Uso: GATEWAY=http://localhost:8080 ./pruebas/pruebas-gateway.sh
-GATEWAY="${GATEWAY:-http://localhost:8080}"
-# Clientes de prueba (deben existir en CLIENTES_JSON del emisor de tokens)
-ESCRITOR_ID="${ESCRITOR_ID:-viajes-mid}";  ESCRITOR_SECRET="${ESCRITOR_SECRET:-secreto-viajes}"
-LECTOR_ID="${LECTOR_ID:-lector}";          LECTOR_SECRET="${LECTOR_SECRET:-secreto-lector}"
+set -euo pipefail
 
-fallos=0
-verificar() {  # verificar "descripción" esperado obtenido
-  if [ "$2" = "$3" ]; then echo "OK     $1 (HTTP $3)"; else echo "FALLO  $1 (esperado $2, obtenido $3)"; fallos=$((fallos+1)); fi
-}
-estado() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
-pedir_token() {  # pedir_token client_id client_secret
-  curl -s -d "grant_type=client_credentials&client_id=$1&client_secret=$2" "$GATEWAY/token" \
-    | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p'
+GATEWAY="${GATEWAY:-http://127.0.0.1:8080}"
+: "${CLIENT_ID:?Configura CLIENT_ID con un cliente que tenga rutas:leer}"
+: "${CLIENT_SECRET:?Configura CLIENT_SECRET}"
+
+estado() {
+  curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$@"
 }
 
-TOKEN_ESCRITOR=$(pedir_token "$ESCRITOR_ID" "$ESCRITOR_SECRET")
-TOKEN_LECTOR=$(pedir_token "$LECTOR_ID" "$LECTOR_SECRET")
-[ -z "$TOKEN_ESCRITOR" ] && echo "No se pudo obtener el token del escritor: revisen el emisor de tokens" && exit 1
-[ -z "$TOKEN_LECTOR" ] && echo "No se pudo obtener el token del lector: revisen el emisor de tokens" && exit 1
+verificar() {
+  local mensaje="$1" esperado="$2" obtenido="$3"
+  if [[ "$esperado" != "$obtenido" ]]; then
+    echo "FALLO $mensaje (esperado $esperado, obtenido $obtenido)" >&2
+    exit 1
+  fi
+  echo "OK $mensaje (HTTP $obtenido)"
+}
 
-JSON='Content-Type: application/json'
-NUEVO='{"tipo":"scooter","bateriaPct":60}'
+verificar "KrakenD disponible" 200 "$(estado "$GATEWAY/__health")"
+verificar "Credenciales incorrectas" 401 "$(estado --data 'grant_type=client_credentials&client_id=sin-cliente&client_secret=incorrecto' "$GATEWAY/token")"
+token="$(curl -fsS --max-time 15 "$GATEWAY/token" \
+  --data 'grant_type=client_credentials' \
+  --data-urlencode "client_id=$CLIENT_ID" \
+  --data-urlencode "client_secret=$CLIENT_SECRET" \
+  --data-urlencode 'scope=rutas:leer' | node -e '
+    const { access_token: token } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    if (typeof token !== "string" || !token) process.exit(1);
+    process.stdout.write(token);
+  ')"
+echo "OK emisión de JWT"
+autorizacion="Authorization: Bearer $token"
 
-echo "--- Tokens"
-verificar "Pedir token con credenciales malas" 401 "$(estado -d 'grant_type=client_credentials&client_id=x&client_secret=y' "$GATEWAY/token")"
+verificar "Lectura sin token" 401 "$(estado "$GATEWAY/rutas")"
+verificar "Escritura con scope de lectura" 403 "$(estado -X POST -H "$autorizacion" "$GATEWAY/rutas")"
+verificar "Reservas con scope de Rutas" 403 "$(estado -H "$autorizacion" "$GATEWAY/reservas")"
+verificar "Ruta interna fuera del gateway" 404 "$(estado -X POST -H "$autorizacion" "$GATEWAY/rutas-mid.openapi/interno/trazados")"
 
-echo "--- 401: el gateway rechaza"
-verificar "Ruta protegida sin token" 401 "$(estado "$GATEWAY/flota/vehiculos")"
-verificar "Ruta protegida con token inventado" 401 "$(estado -H 'Authorization: Bearer inventado' "$GATEWAY/flota/vehiculos")"
-
-echo "--- 403: token válido, pero sin el alcance"
-verificar "Crear con token de solo lectura" 403 "$(estado -X POST -H "Authorization: Bearer $TOKEN_LECTOR" -H "$JSON" -d "$NUEVO" "$GATEWAY/flota/vehiculos")"
-
-echo "--- 200, 201 y 404"
-verificar "Ruta pública (health)" 200 "$(estado "$GATEWAY/flota/health")"
-verificar "Listar con token de lectura" 200 "$(estado -H "Authorization: Bearer $TOKEN_LECTOR" "$GATEWAY/flota/vehiculos")"
-verificar "Crear con token de escritura" 201 "$(estado -X POST -H "Authorization: Bearer $TOKEN_ESCRITOR" -H "$JSON" -d "$NUEVO" "$GATEWAY/flota/vehiculos")"
-verificar "Vehículo inexistente (404 del servicio dueño)" 404 "$(estado -H "Authorization: Bearer $TOKEN_LECTOR" "$GATEWAY/flota/vehiculos/zzz")"
-verificar "Dato inválido (400 del servicio)" 400 "$(estado -X POST -H "Authorization: Bearer $TOKEN_ESCRITOR" -H "$JSON" -d '{"tipo":"scooter","bateriaPct":500}' "$GATEWAY/flota/vehiculos")"
-
-if [ -n "$FLOTA_DIRECTO" ]; then
-  echo "--- Llamada directa al servicio, saltándose el gateway"
-  verificar "Servicio sin la cabecera del gateway" 403 "$(estado "$FLOTA_DIRECTO/vehiculos")"
+if [[ "${VERIFICAR_BACKENDS:-0}" == 1 ]]; then
+  verificar "Salud de Rutas CRUD" 200 "$(estado "$GATEWAY/rutas-crud.openapi/health")"
+  verificar "Lectura por KrakenD" 200 "$(estado -H "$autorizacion" "$GATEWAY/rutas?limit=1")"
 fi
-
-echo
-echo "Falta una prueba manual: apaguen el servicio Flota y repitan un GET con token. Esperado: 503 (ver sección de errores)."
-[ "$fallos" -eq 0 ] && echo "Todas las pruebas automáticas pasaron." || { echo "$fallos prueba(s) fallaron."; exit 1; }

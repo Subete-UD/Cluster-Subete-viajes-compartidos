@@ -1,18 +1,17 @@
 // Genera la configuración de KrakenD a partir de los contratos OpenAPI.
-//   contratos/flota.yaml  ->  prefijo /flota, destino en la variable FLOTA_URL
-//   contratos/viajes-y-zonas.yaml -> prefijo /viajes-y-zonas, variable VIAJES_Y_ZONAS_URL
-// Uso: node gateway/generar-config.js
+// --runtime habilita las rutas del clúster en la imagen de despliegue.
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const YAML = require("yaml");
 
 const DIR_CONTRATOS = path.join(__dirname, "..", "contratos");
-const DIR_SALIDA = path.join(__dirname, "salida");
+const runtime = process.argv.includes("--runtime");
+const DIR_SALIDA = process.env.GATEWAY_OUTPUT_DIR || path.join(__dirname, "salida");
+const JWK_PATH = process.env.GATEWAY_OUTPUT_DIR ? path.join(DIR_SALIDA, "jwks.json") : "/etc/krakend/jwks.json";
 const METODOS = ["get", "post", "put", "patch", "delete"];
 
-function requerida(nombre) {
-  const valor = process.env[nombre];
+function requerida(nombre, alias = nombre) {
+  const valor = process.env[nombre] || process.env[alias];
   if (!valor) faltantes.push(nombre);
   return valor;
 }
@@ -25,11 +24,18 @@ const ISSUER = process.env.JWT_ISSUER || "emisor-cluster";
 const AUDIENCE = process.env.JWT_AUDIENCE || "cluster";
 const KID = process.env.JWT_KID || "clave-1";
 
-const archivos = fs.readdirSync(DIR_CONTRATOS).filter((f) => f.endsWith(".yaml"));
+const prefijosRutas = {
+  "rutas-crud": "rutas-crud.openapi",
+  "rutas-mid": "rutas-mid.openapi",
+};
+const archivos = fs.readdirSync(DIR_CONTRATOS).filter((f) => /\.ya?ml$/.test(f));
 const servicios = archivos.map((archivo) => {
-  const nombre = path.basename(archivo, ".yaml");
-  const variable = nombre.toUpperCase().replace(/-/g, "_") + "_URL";
-  return { nombre, variable, url: requerida(variable), contrato: YAML.parse(fs.readFileSync(path.join(DIR_CONTRATOS, archivo), "utf8")) };
+  const contrato = path.basename(archivo, path.extname(archivo));
+  // El prefijo HTTP de Rutas se mantiene aunque cambie el nombre del archivo.
+  const nombre = prefijosRutas[contrato] ?? contrato;
+  const variableAnterior = nombre.toUpperCase().replace(/-/g, "_") + "_URL";
+  const variable = variableAnterior.replace(".OPENAPI", "");
+  return { nombre, url: requerida(variable, variableAnterior), contrato: YAML.parse(fs.readFileSync(path.join(DIR_CONTRATOS, archivo), "utf8")) };
 });
 
 if (faltantes.length > 0) {
@@ -37,7 +43,9 @@ if (faltantes.length > 0) {
   process.exit(1);
 }
 
-const rutaKrakend = (ruta) => ruta; // OpenAPI y KrakenD usan la misma forma: /vehiculos/{id}
+if (runtime && JWT_SECRET.length < 32) {
+  throw new Error("JWT_SECRET debe tener al menos 32 caracteres");
+}
 
 function alcancesDe(operacion, contrato) {
   const seguridad = operacion.security ?? contrato.security;
@@ -47,9 +55,17 @@ function alcancesDe(operacion, contrato) {
 }
 
 const endpoints = [];
+const rutasRegistradas = new Set();
+
+function agregar(endpoint) {
+  const clave = `${endpoint.method} ${endpoint.endpoint}`;
+  if (rutasRegistradas.has(clave)) throw new Error(`Ruta de gateway duplicada: ${clave}`);
+  rutasRegistradas.add(clave);
+  endpoints.push(endpoint);
+}
 
 // 1. Ruta pública para pedir tokens (la atiende el emisor de tokens).
-endpoints.push({
+agregar({
   endpoint: "/token",
   method: "POST",
   output_encoding: "no-op",
@@ -59,28 +75,41 @@ endpoints.push({
 
 // 2. Una ruta por cada operación de cada contrato.
 for (const s of servicios) {
+  const esRutas = s.nombre.startsWith("rutas-");
+  const esReservas = s.nombre.startsWith("reservas-");
   for (const [ruta, item] of Object.entries(s.contrato.paths)) {
+    if (runtime && ruta.startsWith("/interno/")) continue;
     for (const metodo of METODOS.filter((m) => item[m])) {
       const operacion = item[metodo];
-      const alcances = alcancesDe(operacion, s.contrato);
+      let alcances = alcancesDe(operacion, s.contrato);
+      if (runtime && esReservas && alcances?.length === 0) {
+        alcances = [metodo === "get" ? "reservas:leer" : "reservas:escribir"];
+      }
+      const method = metodo.toUpperCase();
       const consultas = [...(item.parameters || []), ...(operacion.parameters || [])]
+        .map((p) => runtime && p.$ref ? s.contrato.components.parameters[p.$ref.split("/").at(-1)] : p)
         .filter((p) => p.in === "query")
         .map((p) => p.name);
 
       const endpoint = {
-        endpoint: `/${s.nombre}${rutaKrakend(ruta)}`,
-        method: metodo.toUpperCase(),
+        endpoint: `/${s.nombre}${ruta}`,
+        method,
         output_encoding: "no-op",
-        input_headers: ["Content-Type"],
-        input_query_strings: consultas,
+        input_headers: runtime ? ["Content-Type", "X-Request-Id"] : ["Content-Type"],
+        input_query_strings: runtime ? [...new Set(consultas)] : consultas,
         backend: [
           {
             host: [s.url],
-            url_pattern: rutaKrakend(ruta),
+            url_pattern: ruta,
+            ...(runtime ? { method } : {}),
             encoding: "no-op",
             extra_config: {
               "modifier/martian": {
-                "header.Modifier": { scope: ["request"], name: "X-Gateway-Secret", value: GATEWAY_SECRET },
+                "header.Modifier": {
+                  scope: ["request"],
+                  name: runtime && esRutas ? "X-Cluster-Secret" : "X-Gateway-Secret",
+                  value: GATEWAY_SECRET,
+                },
               },
             },
           },
@@ -91,18 +120,30 @@ for (const s of servicios) {
         endpoint.extra_config = {
           "auth/validator": {
             alg: "HS256",
-            jwk_local_path: "/etc/krakend/jwks.json",
+            jwk_local_path: JWK_PATH,
             disable_jwk_security: true,
             audience: [AUDIENCE],
             issuer: ISSUER,
             scopes_key: "scope",
             scopes_matcher: "all",
             scopes: alcances,
+            ...(runtime && esRutas ? { propagate_claims: [["sub", "X-Usuario-Id"]] } : {}),
           },
         };
       }
-      endpoints.push(endpoint);
+      agregar(endpoint);
+      if (runtime && ruta !== "/health") agregar({ ...endpoint, endpoint: ruta });
     }
+  }
+
+  const health = `/${s.nombre}/health`;
+  if (runtime && esReservas && !rutasRegistradas.has(`GET ${health}`)) {
+    agregar({
+      endpoint: health,
+      method: "GET",
+      output_encoding: "no-op",
+      backend: [{ host: [s.url], url_pattern: "/health", encoding: "no-op" }],
+    });
   }
 }
 
@@ -111,7 +152,7 @@ const config = {
   version: 3,
   name: "Gateway del clúster",
   port: 8080,
-  timeout: "3s",
+  timeout: runtime ? "10s" : "3s",
   endpoints,
 };
 
@@ -121,4 +162,4 @@ const jwks = { keys: [{ kty: "oct", kid: KID, alg: "HS256", use: "sig", k: Buffe
 fs.mkdirSync(DIR_SALIDA, { recursive: true });
 fs.writeFileSync(path.join(DIR_SALIDA, "krakend.json"), JSON.stringify(config, null, 2));
 fs.writeFileSync(path.join(DIR_SALIDA, "jwks.json"), JSON.stringify(jwks, null, 2));
-console.log(`Listo: ${endpoints.length} rutas (${servicios.map((s) => s.nombre).join(", ")}) en gateway/salida/`);
+console.log(`Listo: ${endpoints.length} rutas en ${DIR_SALIDA}`);

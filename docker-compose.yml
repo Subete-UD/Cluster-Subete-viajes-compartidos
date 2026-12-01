@@ -1,22 +1,58 @@
+x-jwt: &jwt
+  JWT_SECRET: ${JWT_SECRET:?Configura JWT_SECRET en .env}
+  JWT_ISSUER: ${JWT_ISSUER:-emisor-cluster}
+  JWT_AUDIENCE: ${JWT_AUDIENCE:-cluster}
+  JWT_KID: ${JWT_KID:-clave-1}
+
 services:
   emisor:
     build: ./emisor-tokens
     environment:
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_ISSUER: ${JWT_ISSUER}
-      JWT_AUDIENCE: ${JWT_AUDIENCE}
-      CLIENTES_JSON: ${CLIENTES_JSON}
+      <<: *jwt
+      CLIENTES_JSON: ${CLIENTES_JSON:?Configura CLIENTES_JSON en .env}
+      TOKEN_EXPIRA_SEG: ${TOKEN_EXPIRA_SEG:-300}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  gateway-config:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile.config
+    environment:
+      <<: *jwt
+      GATEWAY_SECRET: ${GATEWAY_SECRET:?Configura GATEWAY_SECRET en .env}
+      EMISOR_URL: ${EMISOR_URL:-http://emisor:4000}
+      RUTAS_CRUD_URL: ${RUTAS_CRUD_URL:?Configura RUTAS_CRUD_URL en .env}
+      RUTAS_MID_URL: ${RUTAS_MID_URL:?Configura RUTAS_MID_URL en .env}
+      PERFILES_Y_CALIFICACIONES_URL: ${PERFILES_Y_CALIFICACIONES_URL:?Configura PERFILES_Y_CALIFICACIONES_URL en .env}
+      PUNTAJE_Y_CALIFICACIONES_URL: ${PUNTAJE_Y_CALIFICACIONES_URL:?Configura PUNTAJE_Y_CALIFICACIONES_URL en .env}
+      RESERVAS_CRUD_URL: ${RESERVAS_CRUD_URL:?Configura RESERVAS_CRUD_URL en .env}
+      RESERVAS_MID_URL: ${RESERVAS_MID_URL:?Configura RESERVAS_MID_URL en .env}
+    volumes:
+      - configuracion:/config
 
   gateway:
-    build: ./gateway          # usa gateway/salida/, que genera "npm run config"
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - configuracion:/config:ro
     depends_on:
-      - emisor
-      - flota
+      gateway-config:
+        condition: service_completed_successfully
+        restart: true
+      emisor:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/__health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
-  flota:                      # el servicio de un grupo (ajusten la ruta a su repositorio)
-    build: ../flota-api
-    environment:
-      GATEWAY_SECRET: ${GATEWAY_SECRET}
-      PORT: "3000"
+volumes:
+  configuracion:

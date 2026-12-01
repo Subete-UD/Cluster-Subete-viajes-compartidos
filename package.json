@@ -6,7 +6,7 @@
   "scripts": {
     "config": "node --env-file=.env gateway/generar-config.js",
     "verificar-token": "node --env-file=.env gateway/verificar-token.js",
-    "pruebas": "./pruebas/pruebas-gateway.sh"
+    "pruebas": "bash pruebas/pruebas-gateway.sh"
   },
   "keywords": [],
   "author": "",

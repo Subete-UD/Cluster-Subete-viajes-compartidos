@@ -1,0 +1,108 @@
+name: ACR y Azure Container Apps
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Aplicación para desplegar
+        type: choice
+        options: [ambos, gateway, emisor]
+        default: ambos
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    # Corre mientras el PR está abierto y también al fusionar (valida justo
+    # antes de desplegar). Se salta cuando el PR se cierra sin fusionar.
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar plantillas de Azure
+        run: |
+          az bicep build --file azure/gateway.bicep --stdout > /dev/null
+          az bicep build --file azure/emisor.bicep --stdout > /dev/null
+          bash -n azure/desplegar.sh
+      - name: Construir y probar KrakenD y el emisor
+        env:
+          JWT_SECRET: clave-de-pruebas-del-pipeline-de-suficiente-longitud
+          GATEWAY_SECRET: cabecera-local-del-pipeline
+          CLIENTES_JSON: '{"rutas-mid":{"secret":"ci-rutas","scopes":["rutas:leer"]}}'
+          GATEWAY: http://127.0.0.1:8080
+          CLIENT_ID: rutas-mid
+          CLIENT_SECRET: ci-rutas
+        run: |
+          docker compose --env-file .env.example up -d --build --wait --wait-timeout 90
+          bash pruebas/pruebas-gateway.sh
+      - name: Liberar contenedores de prueba
+        if: always()
+        env:
+          JWT_SECRET: clave-de-pruebas-del-pipeline-de-suficiente-longitud
+          GATEWAY_SECRET: cabecera-local-del-pipeline
+        run: docker compose --env-file .env.example down --volumes
+
+  desplegar:
+    needs: validar
+    # Solo cuando el PR quedó fusionado en main, o cuando se lanza a mano.
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && github.base_ref == 'main')
+    runs-on: ubuntu-latest
+    environment: azure
+    concurrency:
+      group: subete-azure
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEPLOY_TARGET: ${{ inputs.target || 'ambos' }}
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_CONTAINERAPPS_ENVIRONMENT_ID: ${{ vars.AZURE_CONTAINERAPPS_ENVIRONMENT_ID }}
+      AZURE_ACR_PULL_IDENTITY_ID: ${{ vars.AZURE_ACR_PULL_IDENTITY_ID }}
+      AZURE_GATEWAY_APP: ${{ vars.AZURE_GATEWAY_APP }}
+      AZURE_EMISOR_APP: ${{ vars.AZURE_EMISOR_APP }}
+      IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      REVISION_SUFFIX: r${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Publicar imágenes en ACR
+        run: |
+          az acr login --name "$ACR_NAME"
+          registry="$(az acr show --name "$ACR_NAME" --query loginServer --output tsv)"
+          if [[ "$DEPLOY_TARGET" != gateway ]]; then
+            docker build --platform linux/amd64 -t "$registry/subete/emisor:$IMAGE_TAG" emisor-tokens
+            docker push "$registry/subete/emisor:$IMAGE_TAG"
+          fi
+          if [[ "$DEPLOY_TARGET" != emisor ]]; then
+            docker build --platform linux/amd64 -t "$registry/subete/gateway-config:$IMAGE_TAG" -f gateway/Dockerfile.config .
+            docker push "$registry/subete/gateway-config:$IMAGE_TAG"
+            docker build --platform linux/amd64 -t "$registry/subete/gateway:$IMAGE_TAG" -f gateway/Dockerfile .
+            docker push "$registry/subete/gateway:$IMAGE_TAG"
+          fi
+      - name: Desplegar Azure Container Apps
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          GATEWAY_SECRET: ${{ secrets.GATEWAY_SECRET }}
+          CLIENTES_JSON: ${{ secrets.CLIENTES_JSON }}
+          JWT_ISSUER: ${{ vars.JWT_ISSUER }}
+          JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE }}
+          JWT_KID: ${{ vars.JWT_KID }}
+          TOKEN_EXPIRA_SEG: ${{ vars.TOKEN_EXPIRA_SEG }}
+          EMISOR_URL: ${{ vars.EMISOR_URL }}
+          EMISOR_EXTERNAL: ${{ vars.EMISOR_EXTERNAL }}
+          RUTAS_CRUD_URL: ${{ vars.RUTAS_CRUD_URL }}
+          RUTAS_MID_URL: ${{ vars.RUTAS_MID_URL }}
+          PERFILES_Y_CALIFICACIONES_URL: ${{ vars.PERFILES_Y_CALIFICACIONES_URL }}
+          PUNTAJE_Y_CALIFICACIONES_URL: ${{ vars.PUNTAJE_Y_CALIFICACIONES_URL }}
+          RESERVAS_CRUD_URL: ${{ vars.RESERVAS_CRUD_URL }}
+          RESERVAS_MID_URL: ${{ vars.RESERVAS_MID_URL }}
+        run: bash azure/desplegar.sh
