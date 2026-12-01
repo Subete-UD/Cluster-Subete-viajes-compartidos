@@ -24,9 +24,15 @@ const ISSUER = process.env.JWT_ISSUER || "emisor-cluster";
 const AUDIENCE = process.env.JWT_AUDIENCE || "cluster";
 const KID = process.env.JWT_KID || "clave-1";
 
-const archivos = fs.readdirSync(DIR_CONTRATOS).filter((f) => f.endsWith(".yaml"));
+const prefijosRutas = {
+  "rutas-crud": "rutas-crud.openapi",
+  "rutas-mid": "rutas-mid.openapi",
+};
+const archivos = fs.readdirSync(DIR_CONTRATOS).filter((f) => /\.ya?ml$/.test(f));
 const servicios = archivos.map((archivo) => {
-  const nombre = path.basename(archivo, ".yaml");
+  const contrato = path.basename(archivo, path.extname(archivo));
+  // El prefijo HTTP de Rutas se mantiene aunque cambie el nombre del archivo.
+  const nombre = prefijosRutas[contrato] ?? contrato;
   const variableAnterior = nombre.toUpperCase().replace(/-/g, "_") + "_URL";
   const variable = variableAnterior.replace(".OPENAPI", "");
   return { nombre, url: requerida(variable, variableAnterior), contrato: YAML.parse(fs.readFileSync(path.join(DIR_CONTRATOS, archivo), "utf8")) };
