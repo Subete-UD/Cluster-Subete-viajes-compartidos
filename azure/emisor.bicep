@@ -48,7 +48,6 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       ]
     }
     template: {
-      revisionSuffix: revisionSuffix
       containers: [
         {
           name: 'emisor'
