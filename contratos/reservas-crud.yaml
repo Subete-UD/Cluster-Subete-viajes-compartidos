@@ -60,9 +60,12 @@ paths:
         - name: estado
           in: query
           required: false
-          description: Estado por el cual se filtran las reservas.
+          description: Estado persistido o filtro especial activa, que incluye pendiente y confirmada.
           schema:
-            $ref: '#/components/schemas/EstadoReserva'
+            oneOf:
+              - $ref: '#/components/schemas/EstadoReserva'
+              - type: string
+                enum: [activa]
 
         - name: activa
           in: query
@@ -262,7 +265,9 @@ paths:
       responses:
         '201': { description: Reserva confirmada., content: { application/json: { schema: { $ref: '#/components/schemas/Reserva' } } } }
         '200': { description: Repetición idempotente., content: { application/json: { schema: { $ref: '#/components/schemas/Reserva' } } } }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '409': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
 
   /reservas/operaciones/{idOperacion}:
     get:
@@ -276,7 +281,9 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200': { description: Estado actual de la reserva., content: { application/json: { schema: { $ref: '#/components/schemas/Reserva' } } } }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
 
   /reservas/{id}/cancelaciones:
     post:
@@ -292,9 +299,24 @@ paths:
             schema:
               $ref: '#/components/schemas/CancelarReserva'
       responses:
-        '200': { description: Cancelación aplicada o repetida., content: { application/json: { schema: { $ref: '#/components/schemas/Reserva' } } } }
+        '200':
+          description: Cancelación aplicada o repetida con la cantidad de cupos originalmente descontados.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Reserva'
+                  - type: object
+                    required: [cuposDescontados]
+                    properties:
+                      cuposDescontados:
+                        type: integer
+                        minimum: 0
+                        description: Cupos respaldados por una confirmación interna. Es cero si el PATCH público confirmó la reserva.
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
         '409': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
 
 components:
   securitySchemes:
@@ -457,14 +479,18 @@ components:
           example: 4000
 
     ConfirmarReserva:
-      allOf:
-        - $ref: '#/components/schemas/CrearReserva'
-        - type: object
-          required: [idOperacion]
-          properties:
-            idOperacion:
-              type: string
-              format: uuid
+      type: object
+      additionalProperties: false
+      required: [ruta_id, pasajero_id, conductor_id, cupos, abordaje, descenso, costo, idOperacion]
+      properties:
+        ruta_id: { $ref: '#/components/schemas/CrearReserva/properties/ruta_id' }
+        pasajero_id: { $ref: '#/components/schemas/CrearReserva/properties/pasajero_id' }
+        conductor_id: { $ref: '#/components/schemas/CrearReserva/properties/conductor_id' }
+        cupos: { $ref: '#/components/schemas/CrearReserva/properties/cupos' }
+        abordaje: { $ref: '#/components/schemas/CrearReserva/properties/abordaje' }
+        descenso: { $ref: '#/components/schemas/CrearReserva/properties/descenso' }
+        costo: { $ref: '#/components/schemas/CrearReserva/properties/costo' }
+        idOperacion: { type: string, format: uuid }
 
     CancelarReserva:
       type: object

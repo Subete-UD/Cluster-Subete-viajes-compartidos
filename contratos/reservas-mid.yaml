@@ -7,13 +7,15 @@ info:
     API de lógica de negocio para reservar y cancelar cupos
     en la plataforma de viajes compartidos Súbete.
     Integra Rutas, Pasajeros y reputación, y Open-Meteo.
-    Este borrador describe las operaciones de negocio previstas.
 
     Los consumidores acceden al MID a través del gateway, que valida el JWT
     Bearer y los permisos aplicables. El gateway llama al MID con la cabecera
-    interna x-gateway-secret, cuyo nombre es provisional. El MID comprueba el
-    secreto compartido en las solicitudes de negocio. GET /health queda
-    accesible sin cabecera para verificar la disponibilidad.
+    interna `x-gateway-secret`; el MID la valida antes de las rutas de negocio.
+    `GET /health` queda accesible sin cabecera para verificar disponibilidad.
+
+    Las operaciones de negocio devuelven errores con `{codigo, mensaje, detalle}`.
+    Los detalles de conciliación y compensación conservan `idOperacion` cuando
+    existe. Los scopes y el routing externo definitivo siguen pendientes de N18.
   version: 1.0.0
 
 servers:
@@ -42,19 +44,18 @@ paths:
         1. Consulta la ruta mediante el gateway.
         2. Verifica que la ruta esté abierta.
         3. Consulta el puntaje del pasajero.
-        4. Bloquea pasajeros con insignia en_observacion.
+        4. Bloquea pasajeros con insignia `en_observacion`.
         5. Evita reservas activas duplicadas para el pasajero y la ruta.
         6. Descuenta los cupos solicitados a la ruta.
         7. Calcula el costo correspondiente al pasajero.
-        8. Crea la reserva en estado confirmada mediante el CRUD a través del gateway.
+        8. Persiste la reserva confirmada mediante el CRUD interno a través del gateway.
 
-        Si falla la creación de la reserva después de descontar los cupos,
-        debe ejecutar una compensación devolviendo los cupos a la ruta.
-
-        El costo se calcula con la longitud geodésica del trazado completo como
-        aproximación del tramo. La semántica de la actualización de varios cupos
-        y la operación del CRUD que usará el MID para persistir una reserva
-        confirmada siguen pendientes.
+        El MID genera un `idOperacion` UUID por intento de reserva y lo conserva
+        para conciliación. Si la escritura queda ambigua, responde 503
+        `operacion_pendiente_conciliacion` con `detalle.idOperacion` y no compensa.
+        Si la escritura falla de forma definitiva después de descontar cupos,
+        compensa solo los cupos efectivamente descontados; si la compensación es
+        incompleta responde 503 `compensacion_fallida`.
       requestBody:
         required: true
         description: Identificadores y datos del tramo para el que se solicitan cupos.
@@ -72,31 +73,35 @@ paths:
                 $ref: '#/components/schemas/ReservaConfirmada'
 
         '400':
-          $ref: '#/components/responses/ErrorResponse'
+          description: Solicitud inválida.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
         '403':
-          description: Pasajero bloqueado por reputación.
+          description: Pasajero bloqueado por reputación (`usuario_bloqueado`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
 
         '404':
-          description: Ruta o recurso no encontrado.
+          description: Ruta o recurso no encontrado (`ruta_no_encontrada` u otro recurso de dependencia).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
 
         '409':
-          description: Conflicto de negocio, como una ruta cerrada, una reserva activa duplicada o falta de cupos.
+          description: Conflicto de negocio (`ruta_cerrada`, `reserva_duplicada`, `sin_cupos` o conflicto de dependencia).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
 
         '503':
-          description: Servicio dependiente no disponible.
+          description: Dependencia no disponible, conciliación pendiente o compensación fallida.
           content:
             application/json:
               schema:
@@ -109,23 +114,22 @@ paths:
         - Reservas
       summary: Cancelar una reserva
       description: |
-        Cancela una reserva existente.
+        Cancela una reserva pendiente o confirmada.
 
         1. Consulta la reserva en el CRUD a través del gateway.
-        2. Verifica que no esté cancelada ni completada.
-        3. Consulta la hora de salida de la ruta mediante el gateway.
-        4. Si faltan menos de CANCELACION_TARDIA_MIN minutos,
-           registra una penalización del 50% del costo.
-        5. Cambia el estado a cancelada.
-        6. Devuelve los cupos a la ruta mediante el gateway.
+        2. Rechaza 404 `reserva_no_encontrada` si no existe.
+        3. Rechaza 409 `estado_reserva_invalido` si ya está cancelada o completada.
+        4. Consulta la hora de salida de la ruta mediante el gateway.
+        5. Si faltan menos de `CANCELACION_TARDIA_MIN` minutos, aplica penalización del 50% del costo con HALF_UP en COP.
+        6. Persiste la cancelación interna con un UUID nuevo de cancelación.
+        7. Devuelve los cupos confirmados una sola vez.
 
-        Si la devolución de cupos falla después de cancelar,
-        el sistema debe gestionar la compensación o recuperación
-        para evitar inconsistencias.
-
-        Responde 404 si la reserva no existe y 409 si ya está cancelada
-        o completada. Queda por acordar cómo persistir la penalización
-        junto con el cambio de estado.
+        Si la persistencia queda ambigua, responde 503
+        `operacion_pendiente_conciliacion` con `detalle.idOperacion` del UUID
+        original de la cancelación y no libera cupos hasta confirmar estado.
+        Si la cancelación ya quedó persistida pero la devolución de cupos es
+        incompleta, responde 503 `compensacion_fallida`. Un reintento de la
+        misma cancelación no debe duplicar efectos.
       parameters:
         - $ref: '#/components/parameters/ReservaId'
 
@@ -137,14 +141,33 @@ paths:
               schema:
                 $ref: '#/components/schemas/ResultadoCancelacion'
 
+        '400':
+          description: Identificador de reserva inválido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
         '404':
-          $ref: '#/components/responses/ErrorResponse'
+          description: Reserva no encontrada (`reserva_no_encontrada`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
         '409':
-          $ref: '#/components/responses/ErrorResponse'
+          description: Estado inválido para cancelar (`estado_reserva_invalido`) o conflicto de dependencia.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
         '503':
-          $ref: '#/components/responses/ErrorResponse'
+          description: Dependencia no disponible, conciliación pendiente o compensación fallida.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /reservas/{id}/clima:
     get:
@@ -282,17 +305,20 @@ components:
 
     Reserva:
       type: object
-      description: Representación de la reserva incluida en la respuesta del MID.
+      description: Representación pública de la reserva devuelta por el MID. No expone campos internos como idOperacion.
       required:
         - id
         - ruta_id
         - pasajero_id
+        - conductor_id
         - cupos
         - abordaje
         - descenso
         - costo
         - estado
         - penalizacion
+        - creado_en
+        - actualizado_en
       properties:
         id:
           type: string
@@ -303,6 +329,11 @@ components:
         pasajero_id:
           type: string
           example: usr-12
+        conductor_id:
+          type: string
+          minLength: 1
+          description: Identificador del conductor obtenido del servicio de Rutas.
+          example: usr-34
         cupos:
           type: integer
           example: 1
@@ -328,7 +359,16 @@ components:
         penalizacion:
           type: number
           format: double
+          description: Penalización registrada en COP con dos decimales.
           example: 0
+        creado_en:
+          type: string
+          format: date-time
+          description: Fecha de creación devuelta por el CRUD.
+        actualizado_en:
+          type: string
+          format: date-time
+          description: Fecha de actualización devuelta por el CRUD.
 
     DesgloseCosto:
       type: object
@@ -486,9 +526,26 @@ components:
           type: string
           example: No hay datos meteorológicos completos para la hora de salida.
 
+    DetalleError:
+      type: object
+      description: Datos adicionales del error. En conciliación incluye `idOperacion`; en compensación fallida puede incluir conteos y `resultadoIncierto`.
+      additionalProperties: true
+      properties:
+        idOperacion:
+          type: string
+          format: uuid
+        cuposDevueltos:
+          type: integer
+          minimum: 0
+        cuposNoDevueltos:
+          type: integer
+          minimum: 0
+        resultadoIncierto:
+          type: boolean
+
     Error:
       type: object
-      description: Formato de error del contrato. El código y el mensaje son obligatorios y el detalle contextual es opcional.
+      description: Formato común de error. El código y el mensaje son obligatorios; `detalle` es opcional.
       required:
         - codigo
         - mensaje
@@ -496,20 +553,12 @@ components:
         codigo:
           type: string
           description: Identificador del error para consumo programático.
-          example: sin_cupos
+          example: operacion_pendiente_conciliacion
         mensaje:
           type: string
           description: Mensaje legible que describe el error.
-          example: No hay cupos disponibles para esta ruta.
+          example: No fue posible confirmar el resultado de la operación.
         detalle:
-          type: object
-          description: Datos adicionales del error cuando están disponibles.
-          additionalProperties: true
+          $ref: '#/components/schemas/DetalleError'
 
-  responses:
-    ErrorResponse:
-      description: Error de la operación según el estado HTTP indicado.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
+  responses: {}
