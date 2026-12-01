@@ -34,6 +34,8 @@ El [workflow](.github/workflows/azure.yml) valida las plantillas y prueba el gat
 
 Para desplegar KrakenD, define `RUTAS_CRUD_URL`, `RUTAS_MID_URL`, `PERFILES_Y_CALIFICACIONES_URL`, `PUNTAJE_Y_CALIFICACIONES_URL`, `RESERVAS_CRUD_URL` y `RESERVAS_MID_URL`. Usa orígenes alcanzables desde KrakenD. Para las APIs de otro Azure Container Apps Environment, usa sus FQDN HTTPS o una conexión privada entre entornos.
 
+Registra al cliente `rutas-crud` en `CLIENTES_JSON` con su propio secreto y el alcance `rutas:trazados`. El CRUD usa ese alcance en `POST /rutas-mid.openapi/interno/trazados` cuando genera el trazado de una ruta.
+
 Las apps se llaman `subete-gateway` y `subete-emisor` por defecto. Puedes cambiarlas con `AZURE_GATEWAY_APP` y `AZURE_EMISOR_APP`. El ingress HTTPS del gateway es externo y el del emisor es interno por defecto. El pipeline usa el dominio HTTPS del emisor en el mismo resource group. Si lo despliegas en otro resource group o entorno, configura `EMISOR_URL` con una URL alcanzable desde KrakenD. Para habilitar ingress externo al desplegar el emisor, usa `EMISOR_EXTERNAL=true`. Los valores opcionales `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_KID` y `TOKEN_EXPIRA_SEG` usan los mismos valores por defecto que `.env.example`.
 
 ### Cómo se genera la configuración en Azure

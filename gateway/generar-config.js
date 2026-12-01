@@ -25,7 +25,6 @@ const AUDIENCE = process.env.JWT_AUDIENCE || "cluster";
 const KID = process.env.JWT_KID || "clave-1";
 
 const prefijosRutas = {
-  "rutas-crud": "rutas-crud.openapi",
   "rutas-mid": "rutas-mid.openapi",
 };
 const archivos = fs.readdirSync(DIR_CONTRATOS).filter((f) => /\.ya?ml$/.test(f));
@@ -78,10 +77,12 @@ for (const s of servicios) {
   const esRutas = s.nombre.startsWith("rutas-");
   const esReservas = s.nombre.startsWith("reservas-");
   for (const [ruta, item] of Object.entries(s.contrato.paths)) {
-    if (runtime && ruta.startsWith("/interno/")) continue;
     for (const metodo of METODOS.filter((m) => item[m])) {
       const operacion = item[metodo];
       let alcances = alcancesDe(operacion, s.contrato);
+      const interna = ruta.startsWith("/interno/");
+      if (interna && !(s.nombre === "rutas-mid.openapi" && ruta === "/interno/trazados" &&
+        metodo === "post" && alcances?.includes("rutas:trazados"))) continue;
       if (runtime && esReservas && alcances?.length === 0) {
         alcances = [metodo === "get" ? "reservas:leer" : "reservas:escribir"];
       }
@@ -95,7 +96,7 @@ for (const s of servicios) {
         endpoint: `/${s.nombre}${ruta}`,
         method,
         output_encoding: "no-op",
-        input_headers: runtime ? ["Content-Type", "X-Request-Id"] : ["Content-Type"],
+        input_headers: runtime || interna ? ["Content-Type", "X-Request-Id"] : ["Content-Type"],
         input_query_strings: runtime ? [...new Set(consultas)] : consultas,
         backend: [
           {
@@ -107,7 +108,7 @@ for (const s of servicios) {
               "modifier/martian": {
                 "header.Modifier": {
                   scope: ["request"],
-                  name: runtime && esRutas ? "X-Cluster-Secret" : "X-Gateway-Secret",
+                  name: (runtime && esRutas) || interna ? "X-Cluster-Secret" : "X-Gateway-Secret",
                   value: GATEWAY_SECRET,
                 },
               },
@@ -117,6 +118,7 @@ for (const s of servicios) {
       };
 
       if (alcances) {
+        if (runtime && esRutas) endpoint.input_headers.push("X-Usuario-Id");
         endpoint.extra_config = {
           "auth/validator": {
             alg: "HS256",
@@ -132,7 +134,7 @@ for (const s of servicios) {
         };
       }
       agregar(endpoint);
-      if (runtime && ruta !== "/health") agregar({ ...endpoint, endpoint: ruta });
+      if (runtime && !interna && ruta !== "/health") agregar({ ...endpoint, endpoint: ruta });
     }
   }
 

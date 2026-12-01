@@ -72,9 +72,15 @@ paths:
       operationId: generarTrazadoVial
       tags: [vial]
       security:
-        - clusterSecret: []
+        - oauth2: [rutas:trazados]
+          clusterSecret: []
       summary: Genera un LineString vial para el CRUD
-      description: Operación interna. Recibe extremos GeoJSON [longitud, latitud]. El CRUD valida el trazado antes de guardarlo. Una caída del proveedor sin caché devuelve 503; un trayecto imposible devuelve 422.
+      description: |
+        Operación interna del CRUD. El gateway valida el alcance
+        `rutas:trazados` e inyecta `X-Cluster-Secret` hacia el MID.
+        Recibe extremos GeoJSON [longitud, latitud]. El CRUD valida el trazado
+        antes de guardarlo. Una caída del proveedor sin caché devuelve 503
+        y un trayecto imposible devuelve 422.
       requestBody:
         required: true
         content:
@@ -296,6 +302,7 @@ components:
           tokenUrl: http://127.0.0.1:8080/token
           scopes:
             rutas:leer: Leer rutas publicadas por el CRUD
+            rutas:trazados: Solicitar al MID un trazado vial para el CRUD
             rutas:escribir: Crear, editar y cerrar rutas en el CRUD
             perfiles:leer: Leer el puntaje e insignia de un conductor
             reservas:leer: Leer las reservas de una ruta
