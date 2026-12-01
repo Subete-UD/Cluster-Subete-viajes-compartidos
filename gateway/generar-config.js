@@ -117,6 +117,8 @@ for (const s of servicios) {
       };
 
       if (alcances) {
+        const propagaIdentidad = runtime && esRutas;
+        if (propagaIdentidad) endpoint.input_headers.push("X-Usuario-Id");
         endpoint.extra_config = {
           "auth/validator": {
             alg: "HS256",
@@ -127,7 +129,7 @@ for (const s of servicios) {
             scopes_key: "scope",
             scopes_matcher: "all",
             scopes: alcances,
-            ...(runtime && esRutas ? { propagate_claims: [["sub", "X-Usuario-Id"]] } : {}),
+            ...(propagaIdentidad ? { propagate_claims: [["sub", "X-Usuario-Id"]] } : {}),
           },
         };
       }
