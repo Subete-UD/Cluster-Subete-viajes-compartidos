@@ -25,8 +25,8 @@ const AUDIENCE = process.env.JWT_AUDIENCE || "cluster";
 const KID = process.env.JWT_KID || "clave-1";
 
 const prefijosRutas = {
-  "rutas-crud": "rutas-crud.openapi",
-  "rutas-mid": "rutas-mid.openapi",
+  "rutas-crud": "rutas-crud",
+  "rutas-mid": "rutas-mid",
 };
 const archivos = fs.readdirSync(DIR_CONTRATOS).filter((f) => /\.ya?ml$/.test(f));
 const servicios = archivos.map((archivo) => {
