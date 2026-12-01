@@ -52,7 +52,6 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       ]
     }
     template: {
-      revisionSuffix: revisionSuffix
       initContainers: [
         {
           name: 'gateway-config'
