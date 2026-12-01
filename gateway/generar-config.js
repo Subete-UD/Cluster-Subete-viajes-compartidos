@@ -107,7 +107,7 @@ for (const s of servicios) {
               "modifier/martian": {
                 "header.Modifier": {
                   scope: ["request"],
-                  name: runtime && esRutas ? "X-Cluster-Secret" : "X-Gateway-Secret",
+                  name: "X-Gateway-Secret",
                   value: GATEWAY_SECRET,
                 },
               },
