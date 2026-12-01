@@ -1,34 +1,22 @@
 services:
   emisor:
-    image: subete-local/emisor:dev
     build: ./emisor-tokens
     environment:
-      JWT_SECRET: ${CLUSTER_JWT:?}
-      CLIENTES_JSON: '{"rutas":{"secret":"${RUTAS_SECRET:?}","scopes":["rutas:leer","perfiles:leer"]},"perfiles":{"secret":"${PERFILES_SECRET:?}","scopes":["perfiles:leer","calificaciones:escribir","reservas:leer"]},"reservas":{"secret":"${RESERVAS_SECRET:?}","scopes":["reservas:leer","reservas:escribir","rutas:leer","rutas:escribir","perfiles:leer"]}}'
-  config:
-    image: subete-local/config:dev
-    build:
-      context: .
-      dockerfile: gateway/config.Dockerfile
-    environment:
-      JWT_SECRET: ${CLUSTER_JWT:?}
-      OUTPUT_DIR: /salida
-      GATEWAY_SECRET: ${CLUSTER_SECRET:?}
-    volumes:
-      - config-data:/salida
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ISSUER: ${JWT_ISSUER}
+      JWT_AUDIENCE: ${JWT_AUDIENCE}
+      CLIENTES_JSON: ${CLIENTES_JSON}
+
   gateway:
-    image: subete-local/gateway:dev
-    build:
-      context: .
-      dockerfile: gateway/Dockerfile
-    depends_on:
-      config:
-        condition: service_completed_successfully
-      emisor:
-        condition: service_started
-    volumes:
-      - config-data:/etc/krakend:ro
+    build: ./gateway          # usa gateway/salida/, que genera "npm run config"
     ports:
-      - 127.0.0.1:${CLUSTER_PORT:-8080}:8080
-volumes:
-  config-data: {}
+      - "8080:8080"
+    depends_on:
+      - emisor
+      - flota
+
+  flota:                      # el servicio de un grupo (ajusten la ruta a su repositorio)
+    build: ../flota-api
+    environment:
+      GATEWAY_SECRET: ${GATEWAY_SECRET}
+      PORT: "3000"
