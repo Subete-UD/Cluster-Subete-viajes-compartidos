@@ -2,8 +2,8 @@ name: ACR y Azure Container Apps
 
 on:
   pull_request:
-  push:
     branches: [main]
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
     inputs:
       target:
@@ -17,6 +17,9 @@ permissions:
 
 jobs:
   validar:
+    # Corre mientras el PR está abierto y también al fusionar (valida justo
+    # antes de desplegar). Se salta cuando el PR se cierra sin fusionar.
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +48,8 @@ jobs:
 
   desplegar:
     needs: validar
-    if: github.event_name != 'pull_request'
+    # Solo cuando el PR quedó fusionado en main, o cuando se lanza a mano.
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && github.base_ref == 'main')
     runs-on: ubuntu-latest
     environment: azure
     concurrency:

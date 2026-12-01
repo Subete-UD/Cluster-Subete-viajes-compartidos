@@ -16,7 +16,7 @@ Desde Bash, con `CLIENT_ID` y `CLIENT_SECRET` en el entorno, ejecuta `npm run pr
 
 ## Publicar y desplegar en Azure
 
-El [workflow](.github/workflows/azure.yml) valida las plantillas y prueba el gateway en cada pull request. Un push a `main` despliega ambos componentes. También puedes lanzarlo manualmente eligiendo `gateway`, `emisor` o `ambos`. Las imágenes Linux AMD64 se publican en ACR bajo `subete/gateway`, `subete/gateway-config` y `subete/emisor`, etiquetadas con el commit y la ejecución.
+El [workflow](.github/workflows/azure.yml) valida las plantillas y prueba el gateway mientras el pull request está abierto, y vuelve a validar al fusionar. **Al aprobar y fusionar el pull request en `main` se despliegan ambos componentes**; no se dispara por `push`. También puedes lanzarlo manualmente eligiendo `gateway`, `emisor` o `ambos`. Las imágenes Linux AMD64 se publican en ACR bajo `subete/gateway`, `subete/gateway-config` y `subete/emisor`, etiquetadas con el commit y la ejecución.
 
 ### Preparación en Azure y GitHub
 
