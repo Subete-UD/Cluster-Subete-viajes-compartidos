@@ -78,10 +78,14 @@ for (const s of servicios) {
   const esRutas = s.nombre.startsWith("rutas-");
   const esReservas = s.nombre.startsWith("reservas-");
   for (const [ruta, item] of Object.entries(s.contrato.paths)) {
-    if (runtime && ruta.startsWith("/interno/")) continue;
+    const esInterna = ruta.startsWith("/interno/");
     for (const metodo of METODOS.filter((m) => item[m])) {
+      if (esInterna && (s.nombre !== "rutas-mid" || ruta !== "/interno/trazados" || metodo !== "post")) continue;
       const operacion = item[metodo];
       let alcances = alcancesDe(operacion, s.contrato);
+      if (esInterna && !alcances?.includes("rutas:trazados")) {
+        throw new Error("POST /rutas-mid/interno/trazados requiere rutas:trazados");
+      }
       if (runtime && esReservas && alcances?.length === 0) {
         alcances = [metodo === "get" ? "reservas:leer" : "reservas:escribir"];
       }
@@ -134,7 +138,7 @@ for (const s of servicios) {
         };
       }
       agregar(endpoint);
-      if (runtime && ruta !== "/health") agregar({ ...endpoint, endpoint: ruta });
+      if (runtime && !esInterna && ruta !== "/health") agregar({ ...endpoint, endpoint: ruta });
     }
   }
 
