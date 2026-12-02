@@ -2,6 +2,14 @@
 
 Este repositorio contiene los contratos OpenAPI, KrakenD y el emisor JWT. Las seis APIs se despliegan por separado. El gateway genera su configuración a partir de los contratos y de las URLs de las APIs al arrancar.
 
+## Arquitectura
+
+![Arquitectura del clúster Súbete: gateway y grupos B y C en Azure, grupo A en AWS](docs/arquitectura-subete.png)
+
+Editable en [draw.io](docs/arquitectura-subete.drawio). El gateway, el emisor y los grupos B y C corren en Azure Container Apps; el grupo A (Rutas y conductores) en AWS con ECS Express Mode. La comunicación entre ambas nubes está en [`GATEWAY.md`](GATEWAY.md).
+
+Infraestructura del grupo A: [Rutas CRUD](docs/infraestructura-rutas-crud.md) y [Rutas MID](docs/infraestructura-rutas-mid.md).
+
 ## Probar en local
 
 Copia `.env.example` a `.env`, completa `JWT_SECRET`, `GATEWAY_SECRET` y las credenciales de `CLIENTES_JSON`. El secreto del gateway debe coincidir con el de las APIs. Ajusta las URLs si tus APIs usan puertos, hosts o dominios distintos. Si tienes otro gateway en el puerto 8080, cambia `GATEWAY_PORT`.
