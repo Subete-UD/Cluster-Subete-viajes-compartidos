@@ -35,9 +35,9 @@ autorizacion="Authorization: Bearer $token"
 verificar "Lectura sin token" 401 "$(estado "$GATEWAY/rutas")"
 verificar "Escritura con scope de lectura" 403 "$(estado -X POST -H "$autorizacion" "$GATEWAY/rutas")"
 verificar "Reservas con scope de Rutas" 403 "$(estado -H "$autorizacion" "$GATEWAY/reservas")"
-verificar "Ruta interna fuera del gateway" 404 "$(estado -X POST -H "$autorizacion" "$GATEWAY/rutas-mid.openapi/interno/trazados")"
+verificar "Ruta interna fuera del gateway" 404 "$(estado -X POST -H "$autorizacion" "$GATEWAY/rutas-mid/interno/trazados")"
 
 if [[ "${VERIFICAR_BACKENDS:-0}" == 1 ]]; then
-  verificar "Salud de Rutas CRUD" 200 "$(estado "$GATEWAY/rutas-crud.openapi/health")"
+  verificar "Salud de Rutas CRUD" 200 "$(estado "$GATEWAY/rutas-crud/health")"
   verificar "Lectura por KrakenD" 200 "$(estado -H "$autorizacion" "$GATEWAY/rutas?limit=1")"
 fi
