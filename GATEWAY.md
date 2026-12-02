@@ -212,12 +212,6 @@ En local corre todo con Docker Compose. En la nube, el gateway y el emisor está
 
 El README del grupo C registra que el primer CD y el flujo por el gateway todavía no tienen evidencia. La fila de Reservas es el destino configurado, no una confirmación.
 
-El pipeline del gateway es `.github/workflows/azure.yml`. Se dispara con `pull_request` a `main` (abierto, actualizado, reabierto o cerrado) y con `workflow_dispatch`. Mientras el PR está abierto, valida las plantillas Bicep, construye las imágenes, levanta el compose de prueba y corre `pruebas/pruebas-gateway.sh`. Al fusionar, publica las imágenes en ACR y despliega. No hay `push` en el workflow.
-
-`azure/desplegar.sh` despliega primero el emisor, resuelve su FQDN y lo pasa como `EMISOR_URL` al gateway. Si el emisor es interno, el gateway lo alcanza por la red del Container Apps Environment. Para un emisor externo, `EMISOR_EXTERNAL=true`.
-
-Los secretos del pipeline están en el environment `azure`: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `JWT_SECRET`, `GATEWAY_SECRET` y `CLIENTES_JSON`. Las URLs y los nombres de las apps son variables. El login usa OIDC; no hay contraseña de Azure en el repositorio.
-
 ### Local
 
 ```bash
@@ -232,6 +226,48 @@ docker compose --env-file .env.cluster -f compose.yaml -f compose.local.yaml up 
 ```
 
 Con ese compose el gateway queda en `http://127.0.0.1:8080`, el emisor en `http://127.0.0.1:4000` y las APIs en los puertos de la tabla anterior. La colección de Postman está en `subete-infra/postman/`; `npm run verificar` recorre las 64 rutas del gateway.
+
+### Coordenadas del despliegue
+
+Todo lo del clúster vive en **un solo resource group**, en la región **Mexico Central**. La suscripción, el tenant y la identidad no se escriben en el repo: están en los secrets del environment `azure` de GitHub (`AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`).
+
+| Dato | Valor |
+| --- | --- |
+| Resource group | `rg-pipeline-subete-B` (el mismo de los grupos B y C) |
+| Environment del gateway | `cae-subete-std`, tipo **Workload Profiles** |
+| Environment de B y C | `cae-subete-b`, tipo Consumption |
+| Apps | `subete-gateway` (ingress externo, puerto 8080) y `subete-emisor` (ingress interno, puerto 4000) |
+| URL pública | `https://subete-gateway.agreeablepebble-3a7f22fc.mexicocentral.azurecontainerapps.io` |
+| Registro (ACR) | `acrorduzsubete.azurecr.io` → `subete/gateway`, `subete/gateway-config`, `subete/emisor` |
+| Identidad | `id-pipeline-subete-b` (User Assigned), la misma que usa el pipeline del grupo B |
+
+⚠️ El FQDN (`agreeablepebble-3a7f22fc`) lo asigna Azure al crear el environment. **Si el environment se recrea, el dominio cambia**, y con él todas las `*_URL` que apuntan al gateway.
+
+### Cómo se despliega
+
+El pipeline del gateway es `.github/workflows/azure.yml`. Se dispara con `pull_request` a `main` (abierto, actualizado, reabierto o cerrado) y con `workflow_dispatch`. Mientras el PR está abierto, valida las plantillas Bicep, construye las imágenes, levanta el compose de prueba y corre `pruebas/pruebas-gateway.sh`. Al fusionar, publica las imágenes en ACR y despliega. No hay `push` en el workflow.
+
+`azure/desplegar.sh` despliega primero el emisor, resuelve su FQDN y lo pasa como `EMISOR_URL` al gateway. Si el emisor es interno, el gateway lo alcanza por la red del Container Apps Environment. Para un emisor externo, `EMISOR_EXTERNAL=true`.
+
+Los secretos del pipeline están en el environment `azure`: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `JWT_SECRET`, `GATEWAY_SECRET` y `CLIENTES_JSON`. Las URLs y los nombres de las apps son variables. El login usa OIDC; no hay contraseña de Azure en el repositorio.
+
+### Por qué así
+
+**Un solo resource group.** El pipeline, la identidad, el registro de imágenes y los dos environments ya estaban en `rg-pipeline-subete-B`. Compartirlo evita duplicar permisos y deja un solo lugar donde mirar el clúster entero: un `az containerapp ... -g rg-pipeline-subete-B` basta para diagnosticar cualquier servicio.
+
+**Un environment distinto para el gateway.** Tres razones:
+
+- *Aislamiento.* Si el environment de B y C se reconfigura o se cae, el gateway y el emisor siguen en pie. La demo puede entonces mostrar el 503 `dependencia no disponible`, que es un mensaje con significado, en vez de una pantalla muerta.
+- *Emisor interno.* `subete-emisor` se despliega con ingress interno (`EMISOR_EXTERNAL=false` por defecto), así que solo es alcanzable **desde dentro de la red del environment**. El `POST /token` se publica a través del gateway, no del emisor.
+- *Requisitos técnicos.* El gateway necesita un **init container** (`gateway-config`) y un volumen `EmptyDir` para generar `krakend.json` en cada arranque, y `revisionSuffix` para etiquetar la revisión. Son los recursos que usa `azure/gateway.bicep`.
+
+**El environment se tuvo que recrear como Workload Profiles.** El primero se creó Consumption (Express), y Express **no admite `initContainers` ni `revisionSuffix`**, justamente los dos recursos anteriores: el despliegue se quedaba trancado ahí. Además de corregir el Bicep, hizo falta borrar `cae-subete-std` y volverlo a crear con `--environment-mode WorkloadProfiles`. Ese fue el paso que habilitó el init container y, con él, la generación de la configuración en el arranque.
+
+**La configuración se genera al arrancar, no al construir.** Las URLs de los seis backends son variables de entorno que `gateway-config` hornea en `/config/krakend.json` cuando el contenedor arranca. Por eso una URL nueva **no exige recompilar ni re-tocar la imagen** de KrakenD: se cambia la variable y se vuelve a desplegar con `DEPLOY_TARGET=gateway`. Es el mismo motivo por el que cambiar un backend no requiere PR.
+
+**Las variables de entorno no viven en git.** `GATEWAY_URL`, las seis `*_URL` y todos los secretos se guardan **solo en Azure** —en la plantilla de la revisión activa y en *Secrets*—. El workflow solo publica la imagen y despliega; nunca escribe variables. Es deliberado (nadie debe poder leer un secreto en el repo), pero tiene un costo práctico que conviene tener presente: **un error ahí no se corrige con un PR ni con un redespliegue de código**. Un placeholder olvidado —`https://PENDIENTE-DE-LIDER`, por ejemplo— deja un servicio corriendo y aun así roto, y ni el log ni el pipeline lo señalan; solo se ve al hacer una llamada real.
+
+**Identidad federada, sin Service Principal.** El pipeline hace `id-token: write`, se autentica por OIDC con `id-pipeline-subete-b` y opera con el rol mínimo sobre el resource group y el ACR. No hay contraseñas de Azure en el repo ni en GitHub.
 
 ## Cómo lo probamos
 
